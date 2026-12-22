@@ -1,0 +1,45 @@
+# ---- Web 框架 ----
+fastapi==0.128.2
+uvicorn[standard]==0.40.0
+
+# ---- 数据库 ----
+sqlalchemy==2.0.58
+alembic==1.20.1
+pymysql==1.2.4
+cryptography==46.0.5          # pymysql 访问 MySQL8 caching_sha2_password 需要
+
+# ---- 配置与校验 ----
+pydantic==2.12.5
+pydantic-settings==2.15.0
+
+# ---- 认证 ----
+passlib==1.7.4
+bcrypt==4.0.1                 # 锁 4.0.1，与 passlib 1.7.4 兼容
+pyjwt==2.15.1
+
+# ---- 异步任务 ----
+celery==5.7.0
+redis==8.1.0
+croniter==7.0.0               # 定时回归：解析 5 段标准 cron 表达式
+
+# ---- 测试 ----
+pytest==9.0.2
+httpx==0.28.1                 # fastapi TestClient 依赖
+jsonschema==4.23.0            # 接口响应结构契约
+
+# ---- 文档解析 ----
+python-docx==1.2.0
+pypdf>=3.17
+pypdfium2>=4.30,<6
+Pillow>=10,<12
+pdf2docx==0.5.13
+PyMuPDF==1.26.7
+numpy==2.2.6
+opencv-python-headless==4.11.0.86
+
+# ---- FastAPI 处理 multipart/form-data（UploadFile/Form）必需 ----
+python-multipart==0.0.20
+
+
+# ---- WebSocket 同步客户端（需 >=12 才有 websockets.sync.client）----
+websockets>=12.0

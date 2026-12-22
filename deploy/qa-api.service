@@ -1,0 +1,20 @@
+[Unit]
+Description=QA Platform API (FastAPI + uvicorn)
+After=network.target docker.service
+
+[Service]
+User=qa-platform
+Group=qa-platform
+WorkingDirectory=/opt/qa-platform/server
+Environment=PYTHONDONTWRITEBYTECODE=1
+EnvironmentFile=/opt/qa-platform/server/.env
+ExecStart=/usr/bin/env ENV=prod /opt/qa-platform/server/venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8000 --workers 1
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+UMask=0077
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

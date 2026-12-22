@@ -1,0 +1,18 @@
+[Unit]
+Description=QA Platform daily MySQL backup
+After=network.target docker.service
+
+[Service]
+Type=oneshot
+User=qa-platform
+Group=qa-platform
+WorkingDirectory=/opt/qa-platform/server
+Environment=PYTHONDONTWRITEBYTECODE=1
+EnvironmentFile=/opt/qa-platform/server/.env
+StateDirectory=qa-backups
+StateDirectoryMode=0700
+ExecStart=/usr/bin/env ENV=prod /opt/qa-platform/server/venv/bin/python mysql_backup.py backup --directory /var/lib/qa-backups
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+UMask=0077

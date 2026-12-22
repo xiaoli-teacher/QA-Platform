@@ -1,0 +1,10 @@
+[Unit]
+Description=QA Platform MySQL daily backup schedule
+
+[Timer]
+OnCalendar=*-*-* 03:00:00 Asia/Shanghai
+Persistent=true
+Unit=qa-backup.service
+
+[Install]
+WantedBy=timers.target

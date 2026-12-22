@@ -1,0 +1,20 @@
+[Unit]
+Description=QA Platform Celery Worker
+After=network.target docker.service redis-server.service
+
+[Service]
+User=qa-platform
+Group=qa-platform
+WorkingDirectory=/opt/qa-platform/server
+Environment=PYTHONDONTWRITEBYTECODE=1
+EnvironmentFile=/opt/qa-platform/server/.env
+ExecStart=/usr/bin/env ENV=prod /opt/qa-platform/server/venv/bin/celery -A worker.celery_app worker --loglevel=info --concurrency=2
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+UMask=0077
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
