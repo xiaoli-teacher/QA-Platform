@@ -281,8 +281,11 @@ async function convert() {
     const suffix = d.created && !enableAfterConvert.value ? '（未启用，去「接口用例」页核对后开启）' : ''
     ElMessageBox.alert(
       `成功创建 ${d.created} 条用例${suffix}` +
-      (skip ? `\n\n另有 ${skip} 条功能类测试点无接口信息，未转换。` : ''),
-      '转换结果', { type: 'success' },
+      (skip ? `\n\n另有 ${skip} 条缺少或含无效接口信息，未转换。` : '') +
+      ((d.warnings || []).length ? `\n\n${d.warnings.length} 条需补充配置，已保持停用：\n` +
+        d.warnings.slice(0, 3).map(item => `${item.title}：${item.issues.join('；')}`).join('\n') +
+        (d.warnings.length > 3 ? `\n其余 ${d.warnings.length - 3} 条提示已省略，请核对草稿后再启用。` : '') : ''),
+      '转换结果', { type: (d.warnings || []).length ? 'warning' : 'success' },
     )
     loadHistory()
   } catch (e) {

@@ -1,5 +1,6 @@
 """同步 HTTP 用例执行引擎，供单条调试和 Celery 回归批次共用。"""
 import json
+from contextlib import nullcontext
 import random
 import string
 import time
@@ -55,7 +56,8 @@ def _parse_body(case: dict) -> tuple[str | None, dict | None]:
     return body, None  # raw 文本
 
 
-def execute_case(case: dict, base_url: str = "", variables: dict | None = None, *, relative_only: bool = False) -> dict:
+def execute_case(case: dict, base_url: str = "", variables: dict | None = None, *, relative_only: bool = False,
+                 client: httpx.Client | None = None) -> dict:
     """执行一条用例，返回统一结构的结果（不落库）。
 
     case 字段见 ApiCase.to_dict()。返回：
@@ -117,12 +119,14 @@ def execute_case(case: dict, base_url: str = "", variables: dict | None = None, 
     json_available = False
 
     try:
-        with httpx.Client(timeout=float(case.get("timeout_s") or 10)) as client:
+        with (nullcontext(client) if client is not None else httpx.Client()) as active_client:
             request_url = httpx.URL(url).copy_merge_params(params) if params else url
-            resp = client.request(
+            resp = active_client.request(
                 method, request_url, headers=headers,
-                content=content, json=json_data,
+                content=content, json=json_data, timeout=float(case.get("timeout_s") or 10),
             )
+            if "cookie" in resp.request.headers:
+                headers = {**headers, "Cookie": resp.request.headers["cookie"]}
         duration_ms = int((time.perf_counter() - t0) * 1000)
         status_code = resp.status_code
         resp_headers = dict(resp.headers)

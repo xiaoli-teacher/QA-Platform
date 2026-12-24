@@ -1,5 +1,6 @@
 """Celery 批次执行与探活。"""
 import logging
+import httpx
 from copy import deepcopy
 from datetime import datetime
 from threading import Event, Thread
@@ -51,6 +52,7 @@ def _run_batch(batch_run_id: int) -> dict:
     stop = Event()
     heartbeat = None
     claimed = False
+    client = None
     try:
         claim = db.execute(update(BatchRun).where(
             BatchRun.id == batch_run_id, BatchRun.status == "pending"
@@ -87,11 +89,12 @@ def _run_batch(batch_run_id: int) -> dict:
 
         results = []
         counts = {"success": 0, "failed": 0, "error": 0}
+        client = httpx.Client()
         for position, case in enumerate(cases, start=1):
             check_project_owner(db, project)
             db.rollback()
             result = execute_case(case, base_url=target["base_url"], variables=variables,
-                                  relative_only=target["id"] is not None)
+                                  relative_only=target["id"] is not None, client=client)
             extracted = result.get("extracted") or {}
             result["response"]["extracted"] = extracted
             result["response"]["environment"] = target
@@ -138,6 +141,8 @@ def _run_batch(batch_run_id: int) -> dict:
         return {"ok": False, "error": str(exc)}
     finally:
         stop.set()
+        if client is not None:
+            client.close()
         db.close()
 
 

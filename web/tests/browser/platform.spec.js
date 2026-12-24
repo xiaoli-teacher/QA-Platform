@@ -29,6 +29,29 @@ async function openCases(page, { caseCount = 1 } = {}) {
       json: { code: status === 200 ? 0 : status, message, data } })
     if (state.expired) return respond(null, 401, '登录已过期，请重新登录')
     if (path === '/auth/me') return respond({ id: 1, username: 'browser-tester', is_admin: true })
+    if (path === '/projects/1/cases/bulk-delete') {
+      const ids = request.postDataJSON().case_ids
+      if (state.rejectBulkDelete) return respond(null, 409, '所选用例已变化')
+      state.cases = state.cases.filter(row => !ids.includes(row.id))
+      return respond({ deleted: ids.length })
+    }
+    if (path === '/projects/1/cases/export') {
+      const ids = request.postDataJSON().case_ids
+      return respond({ format: 'qa-platform-cases/v1', cases: state.cases.filter(row => ids.includes(row.id))
+        .map(({ project_id, ...row }) => ({ ...row, revision: 'test-revision' })) })
+    }
+    if (path === '/projects/1/case-imports/file/preview') {
+      const payload = request.postDataJSON()
+      state.filePreview = payload
+      const document = JSON.parse(payload.document)
+      return respond({ cases: (document.cases || document).map((row, index) => ({ index, id: row.id,
+        case: row, exists: false, warnings: [] })), notices: [] })
+    }
+    if (path === '/projects/1/case-imports/file') {
+      state.fileImport = request.postDataJSON()
+      return respond({ created: state.fileImport.mode === 'create' ? 1 : 0,
+        updated: state.fileImport.mode === 'update' ? 1 : 0, skipped_existing: 0 })
+    }
     if (path === '/projects') return respond(projects)
     if (/^\/cases\/\d+$/.test(path) && method === 'DELETE') {
       state.cases = state.cases.filter(item => item.id !== Number(path.split('/').pop()))
@@ -452,4 +475,73 @@ test('管理员审核入口支持通过和停用，并刷新正确的账号列�
   await page.locator('.el-radio-button').filter({ hasText: /^已停用$/ }).click()
   await expect(page.locator('.el-table').getByText('waiting_member')).toBeVisible()
   expect(decisions.map(item => item.decision)).toEqual(['approve', 'suspend'])
+})
+
+
+test('跨页全选后删除，失败保留选择，成功保留项目历史', async ({ page }) => {
+  const state = await openCases(page, { caseCount: 31 })
+  state.records = [{ id: 7, case_name: '已保存执行证据', status: 'failed', created_at: '', duration_ms: 1 }]
+  await page.getByRole('button', { name: '批量管理' }).click()
+  await page.getByRole('menuitem', { name: '选择用例' }).click()
+  await page.getByRole('button', { name: '选择全部筛选结果' }).click()
+  await expect(page.getByText('已选 31 条', { exact: true })).toBeVisible()
+  state.rejectBulkDelete = true
+  await page.getByRole('button', { name: '删除所选', exact: true }).click()
+  await page.getByRole('dialog', { name: '批量删除用例' }).getByRole('button', { name: '确定', exact: true }).click()
+  await expect(page.getByText('所选用例已变化', { exact: true })).toBeVisible()
+  await expect(page.getByText('已选 31 条', { exact: true })).toBeVisible()
+  state.rejectBulkDelete = false
+  await page.getByRole('button', { name: '删除所选', exact: true }).click()
+  await page.getByRole('dialog', { name: '批量删除用例' }).getByRole('button', { name: '确定', exact: true }).click()
+  await expect(page.locator('.case-link')).toHaveCount(0)
+  expect(state.records).toHaveLength(1)
+})
+
+test('用例导入修改内容后清空旧预览，确认后才提交', async ({ page }) => {
+  const state = await openCases(page)
+  await page.getByRole('button', { name: '导入', exact: true }).click()
+  await page.getByRole('menuitem', { name: '用例文件（JSON / CSV / Markdown）' }).click()
+  const dialog = page.getByRole('dialog', { name: '用例文件导入 · 项目 A', exact: true })
+  const content = JSON.stringify([{ ...template, name: '负向参数', assertions: [{ type: 'status_code', value: 422 }] }])
+  await dialog.getByRole('textbox', { name: '用例文件内容' }).fill(content)
+  await dialog.getByRole('button', { name: '预览用例' }).click()
+  await dialog.getByRole('button', { name: '勾选可导入项' }).click()
+  await expect(dialog.getByRole('button', { name: '导入草稿 1 条' })).toBeEnabled()
+  await dialog.getByRole('textbox', { name: '用例文件内容' }).fill(content.replace('负向参数', '已修正参数'))
+  await expect(dialog.getByRole('button', { name: '导入草稿 0 条' })).toBeDisabled()
+  expect(state.fileImport).toBeUndefined()
+  await dialog.getByRole('button', { name: '预览用例' }).click()
+  await dialog.getByRole('button', { name: '勾选可导入项' }).click()
+  await dialog.getByRole('button', { name: '导入草稿 1 条' }).click()
+  await expect(dialog).not.toBeVisible()
+  expect(JSON.parse(state.fileImport.document)[0].name).toBe('已修正参数')
+  expect(state.fileImport.selected).toEqual([0])
+})
+
+test('导出所选后按校验值更新，更新需再次确认', async ({ page }) => {
+  const state = await openCases(page)
+  await page.getByRole('button', { name: '批量管理' }).click()
+  await page.getByRole('menuitem', { name: '选择用例' }).click()
+  await page.locator('.selection-summary .el-checkbox').click()
+  const downloadEvent = page.waitForEvent('download')
+  await page.getByRole('button', { name: '导出所选', exact: true }).click()
+  const download = await downloadEvent
+  const stream = await download.createReadStream()
+  const chunks = []
+  for await (const chunk of stream) chunks.push(chunk)
+  const document = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+  expect(document.cases[0].revision).toBe('test-revision')
+  document.cases[0].assertions[0].value = 422
+  await page.getByRole('button', { name: '导入', exact: true }).click()
+  await page.getByRole('menuitem', { name: '用例文件（JSON / CSV / Markdown）' }).click()
+  const dialog = page.getByRole('dialog', { name: '用例文件导入 · 项目 A', exact: true })
+  await dialog.getByRole('textbox', { name: '用例文件内容' }).fill(JSON.stringify(document))
+  await dialog.getByText('按导出文件的 ID 和校验值更新现有用例', { exact: true }).click()
+  await dialog.getByRole('button', { name: '预览用例' }).click()
+  await dialog.getByRole('button', { name: '勾选可导入项' }).click()
+  await dialog.getByRole('button', { name: '更新并停用 1 条' }).click()
+  expect(state.fileImport).toBeUndefined()
+  await page.getByRole('dialog', { name: '确认更新', exact: true }).getByRole('button', { name: '确定', exact: true }).click()
+  await expect(dialog).not.toBeVisible()
+  expect(state.fileImport.mode).toBe('update')
 })

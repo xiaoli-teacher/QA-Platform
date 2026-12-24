@@ -25,6 +25,14 @@ export const apiCreateCase = (projectId, payload) =>
 export const apiUpdateCase = (id, payload) => request.put(`/cases/${id}`, payload)
 
 export const apiDeleteCase = (id) => request.delete(`/cases/${id}`)
+export const apiDeleteSelectedCases = (projectId, caseIds) =>
+  request.post(`/projects/${projectId}/cases/bulk-delete`, { case_ids: caseIds })
+export const apiExportCases = (projectId, caseIds) =>
+  request.post(`/projects/${projectId}/cases/export`, { case_ids: caseIds })
+export const apiPreviewCaseFile = (projectId, payload) =>
+  request.post(`/projects/${projectId}/case-imports/file/preview`, payload)
+export const apiImportCaseFile = (projectId, payload) =>
+  request.post(`/projects/${projectId}/case-imports/file`, payload)
 
 export const apiSetSelectedCasesEnabled = (projectId, caseIds, enabled) =>
   request.patch(`/projects/${projectId}/cases/enabled`, { case_ids: caseIds, enabled })

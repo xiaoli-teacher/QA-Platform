@@ -1,5 +1,5 @@
 """项目与用例的入参校验模型。"""
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field, Json, JsonValue, StrictBool, StringConstraints, field_validator
 
@@ -87,6 +87,16 @@ class CaseSelectionIn(BaseModel):
 
 class CaseEnabledBatch(CaseSelectionIn):
     enabled: StrictBool
+
+
+class CaseFileIn(BaseModel):
+    document: str = Field(min_length=1, max_length=1024 * 1024)
+    kind: Literal["json", "csv", "markdown"] = "json"
+    mode: Literal["create", "update"] = "create"
+
+
+class CaseFileSelection(CaseFileIn):
+    selected: list[Annotated[int, Field(strict=True, ge=0, lt=500)]] = Field(min_length=1, max_length=500)
 
 
 # ---------- 执行 ----------

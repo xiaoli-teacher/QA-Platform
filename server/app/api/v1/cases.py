@@ -1,5 +1,6 @@
 """接口用例与执行接口。"""
 from copy import deepcopy
+import httpx
 
 from fastapi import APIRouter, Depends, Query
 from pydantic import ValidationError
@@ -12,7 +13,8 @@ from ...db.base import get_db
 from ...models.case import ApiCase
 from ...models.project import Project
 from ...models.run_record import RunRecord
-from ...schemas.case import CaseEnabledBatch, CaseIn, CaseUpdate, DataDrivenIn, DataDrivenSelectionIn, DebugRunIn
+from ...schemas.case import CaseEnabledBatch, CaseFileIn, CaseFileSelection, CaseIn, CaseSelectionIn, CaseUpdate, DataDrivenIn, DataDrivenSelectionIn, DebugRunIn
+from ...services.case_files import parse_cases, revision
 from ...services.data_driven import build_data_cases, case_fingerprint, remaining_variables
 from ...services.environments import describe_target, get_environment, load_variables
 from ...services.executor import execute_case
@@ -153,6 +155,83 @@ def bulk_disable_cases(project_id: int, db: Session = Depends(get_db), _user=Dep
     return ok({"disabled": count}, message=f"已停用 {count} 条用例")
 
 
+def _selected_cases(db, project_id, identifiers):
+    _get_project_or_404(db, project_id, lock=True)
+    ids = set(identifiers)
+    rows = list(db.scalars(select(ApiCase).where(ApiCase.project_id == project_id,
+                ApiCase.id.in_(ids), ApiCase.archived.is_(False)).order_by(ApiCase.id).with_for_update()))
+    if len(rows) != len(ids):
+        raise BizError("所选用例已删除或不属于当前项目，请重新选择", code=409, http_status=409)
+    return rows
+
+
+@router.post("/projects/{project_id}/cases/bulk-delete")
+def delete_selected(project_id: int, payload: CaseSelectionIn, db: Session = Depends(get_db), _user=Depends(get_current_user)):
+    rows = _selected_cases(db, project_id, payload.case_ids)
+    for case in rows:
+        case.archived, case.enabled = True, False
+    db.commit()
+    return ok({"deleted": len(rows)})
+
+
+@router.post("/projects/{project_id}/cases/export")
+def export_selected(project_id: int, payload: CaseSelectionIn, db: Session = Depends(get_db), _user=Depends(get_current_user)):
+    rows = {case.id: case for case in _selected_cases(db, project_id, payload.case_ids)}
+    return ok({"format": "qa-platform-cases/v1", "cases": [
+        {"id": identifier, "revision": revision(rows[identifier]), **CaseIn.model_validate(rows[identifier].to_dict()).model_dump()}
+        for identifier in dict.fromkeys(payload.case_ids)]})
+
+
+def _file_rows(db, project_id, payload):
+    _get_project_or_404(db, project_id, lock=True)
+    rows, notes = parse_cases(payload.document, payload.kind)
+    existing = _existing_data_cases(db, project_id, [row["case"]["name"] for row in rows])
+    seen = set()
+    for row in rows:
+        if payload.mode == "update":
+            identifier = row["id"]
+            case = db.get(ApiCase, identifier, with_for_update=True) if identifier else None
+            if not case or case.archived or case.project_id != project_id:
+                raise BizError("更新文件必须含本项目有效用例 ID；其他项目文件请用新增模式", code=409, http_status=409)
+            if identifier in seen or not row["revision"] or revision(case) != row["revision"]:
+                raise BizError("用例已变更、重复或缺少校验值，请重新导出后修改", code=409, http_status=409)
+            seen.add(identifier)
+        row["exists"] = case_fingerprint(CaseIn.model_validate(row["case"])) in existing
+    return rows, notes
+
+
+@router.post("/projects/{project_id}/case-imports/file/preview")
+def preview_file(project_id: int, payload: CaseFileIn, db: Session = Depends(get_db), _user=Depends(get_current_user)):
+    rows, notes = _file_rows(db, project_id, payload)
+    return ok({"cases": [{"index": i, **row} for i, row in enumerate(rows)], "notices": notes})
+
+
+@router.post("/projects/{project_id}/case-imports/file")
+def import_file(project_id: int, payload: CaseFileSelection, db: Session = Depends(get_db), _user=Depends(get_current_user)):
+    rows, _ = _file_rows(db, project_id, payload)
+    selected = sorted(set(payload.selected))
+    if selected[-1] >= len(rows):
+        raise BizError("所选行已变化，请重新预览", code=422, http_status=422)
+    signatures = _existing_data_cases(db, project_id, [row["case"]["name"] for row in rows])
+    created = updated = skipped = 0
+    for i in selected:
+        row = rows[i]
+        signature = case_fingerprint(CaseIn.model_validate(row["case"]))
+        if payload.mode == "update":
+            case = db.get(ApiCase, row["id"])
+            for key, value in row["case"].items():
+                setattr(case, key, value)
+            updated += 1
+        elif signature in signatures:
+            skipped += 1
+        else:
+            db.add(ApiCase(project_id=project_id, **row["case"]))
+            signatures.add(signature)
+            created += 1
+    db.commit()
+    return ok({"created": created, "updated": updated, "skipped_existing": skipped})
+
+
 @router.get("/cases/{case_id}")
 def get_case(case_id: int, db: Session = Depends(get_db), _user=Depends(get_current_user)):
     return ok(_get_case_or_404(db, case_id).to_dict())
@@ -193,9 +272,9 @@ def delete_case(case_id: int, db: Session = Depends(get_db), _user=Depends(get_c
 
 # ---------- 执行 ----------
 def _run_and_save(db: Session, case: ApiCase, target: dict,
-                  variables: dict | None = None) -> dict:
+                  variables: dict | None = None, client=None) -> dict:
     result = execute_case(
-        case.to_dict(), base_url=target["base_url"], variables=variables, relative_only=target["id"] is not None,
+        case.to_dict(), base_url=target["base_url"], variables=variables, relative_only=target["id"] is not None, client=client,
     )
     # 提取的变量随记录落库，方便历史回放
     result["response"]["extracted"] = result.get("extracted") or {}
@@ -266,12 +345,12 @@ def run_all(project_id: int, environment_id: int | None = Query(None, ge=1),
     target = describe_target(project, env)
     variables = load_variables(db, project_id, env)
     results = []
-    for c in cases:
-        result = _run_and_save(db, c, target, variables=variables)
-        # 用例 sort/id 顺序即链路顺序：提取的变量供后续用例使用
-        variables.update(result.get("extracted") or {})
-        result["variables_after"] = dict(variables)  # 便于前端排查链路
-        results.append(result)
+    with httpx.Client() as client:
+        for c in cases:
+            result = _run_and_save(db, c, target, variables=variables, client=client)
+            variables.update(result.get("extracted") or {})
+            result["variables_after"] = dict(variables)
+            results.append(result)
     return ok({"summary": summarize(results), "results": results})
 
 

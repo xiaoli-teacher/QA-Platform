@@ -17,6 +17,7 @@
               <el-dropdown-menu>
                 <el-dropdown-item command="curl">cURL 请求</el-dropdown-item>
                 <el-dropdown-item command="openapi">OpenAPI 文档</el-dropdown-item>
+                <el-dropdown-item command="file">用例文件（JSON / CSV / Markdown）</el-dropdown-item>
               </el-dropdown-menu>
             </template>
           </el-dropdown>
@@ -59,6 +60,8 @@
               :disabled="selectionUnavailable || !cases.length" @change="checked => selectForBulk(cases, checked)">全选本页</el-checkbox>
             <span>已选 {{ selectedCaseIds.length }} 条</span>
             <el-button link size="small" :disabled="selectionUnavailable || !selectedCaseIds.length" @click="clearSelection">清空</el-button>
+            <el-button link size="small" :disabled="selectionUnavailable || !caseTotal || caseTotal > maxBulkCases"
+              @click="selectFiltered">选择全部筛选结果</el-button>
           </div>
           <div class="left-ops">
             <el-button size="small" type="primary" plain :disabled="selectedRunUnavailable"
@@ -67,6 +70,8 @@
               @click="saveEnabled(true, true)">启用所选</el-button>
             <el-button size="small" :disabled="bulkSelectionUnavailable"
               @click="saveEnabled(false, true)">停用所选</el-button>
+            <el-button size="small" :disabled="bulkSelectionUnavailable" @click="exportSelected">导出所选</el-button>
+            <el-button size="small" type="danger" plain :disabled="bulkSelectionUnavailable" @click="deleteSelected">删除所选</el-button>
           </div>
           <small v-if="selectionOverLimit" class="selection-limit">一次最多处理 {{ maxBulkCases }} 条，请缩小筛选范围。</small>
           <small v-else-if="selectionHasDisabled" class="selection-limit">所选含停用用例，启用或取消勾选后可执行。</small>
@@ -308,6 +313,8 @@
     <!-- 历史弹窗 -->
     <OpenApiImportDialog v-if="openApiVisible && selectedProject" :project-id="selectedProject.id"
       :project-name="selectedProject.name" @close="openApiVisible = false" @imported="onCasesImported" />
+    <CaseFileImportDialog v-if="caseFileVisible && selectedProject" :project-id="selectedProject.id"
+      :project-name="selectedProject.name" @close="caseFileVisible = false" @imported="onFileImported" />
     <CurlImportDialog v-if="curlVisible && selectedProject"
       :base-url="selectedEnvironment?.base_url || selectedProject.base_url || ''" :relative-required="Boolean(environmentId)"
       @close="curlVisible = false" @apply="applyCurlDraft" />
@@ -513,6 +520,7 @@ import { ArrowDown, Plus, VideoPlay } from '@element-plus/icons-vue'
 import {
   apiBulkDisableCases, apiBulkEnableCases, apiCasePage, apiCreateCase, apiDeleteCase, apiProjects,
   apiCaseDetail, apiDebugRun, apiDuplicateCase, apiRecordDetail, apiRecords, apiRunCase, apiSetSelectedCasesEnabled, apiUpdateCase,
+  apiDeleteSelectedCases, apiExportCases,
 } from '@/api/case'
 import {
   apiBatchRun, apiBatchRunDetail, apiCheckExecution, apiRunAllAsync, apiRunSelectedAsync,
@@ -524,6 +532,7 @@ import EnvironmentSelect from './EnvironmentSelect.vue'
 import FailureDraftDialog from './FailureDraftDialog.vue'
 import ResponseAssertionsDialog from './ResponseAssertionsDialog.vue'
 import OpenApiImportDialog from './OpenApiImportDialog.vue'
+import CaseFileImportDialog from './CaseFileImportDialog.vue'
 import DataDrivenCasesDialog from './DataDrivenCasesDialog.vue'
 import { useEnvironments } from './useEnvironments'
 
@@ -596,6 +605,7 @@ const KvEditor = {
 const projects = ref([])
 const projectId = ref(null)
 const openApiVisible = ref(false)
+const caseFileVisible = ref(false)
 const curlVisible = ref(false)
 const dataDrivenTemplate = ref(null)
 const environmentId = ref(0)
@@ -664,7 +674,7 @@ let recordRequest = 0
 const runAllVisible = ref(false)
 const runAllLoading = ref(false)
 const caseBusy = computed(() => Boolean(running.value) || saving.value || bulkSaving.value || runAllLoading.value
-  || confirmingDiscard.value || openingCase.value)
+  || confirmingDiscard.value || openingCase.value || caseFileVisible.value)
 const selectionUnavailable = computed(() => caseBusy.value || listLoading.value || listError.value)
 const bulkSelectionUnavailable = computed(() =>
   selectionUnavailable.value || !selectedCaseIds.value.length || selectionOverLimit.value)
@@ -851,6 +861,7 @@ async function chooseProject(id) {
 }
 
 function resetProject() {
+  caseFileVisible.value = false
   openApiVisible.value = false
   curlVisible.value = false
   dataDrivenTemplate.value = null
@@ -874,6 +885,59 @@ function onCasesImported() {
   searchCases()
 }
 
+function onFileImported() {
+  caseFileVisible.value = false
+  setEditor(null)
+  clearSelection()
+  onCasesImported()
+}
+
+async function selectFiltered() {
+  if (selectionUnavailable.value || caseTotal.value > maxBulkCases) return
+  bulkSaving.value = true
+  try {
+    const items = []
+    for (let page = 1; page <= 5; page++) {
+      const data = await apiCasePage(projectId.value, { page, page_size: 100, keyword: caseKeyword.value,
+        enabled: caseStatus.value === 'all' ? undefined : caseStatus.value === 'enabled' })
+      if (data.total > maxBulkCases) return ElMessage.warning('筛选结果超过 500 条，请缩小范围')
+      items.push(...data.items)
+      if (items.length >= data.total) break
+    }
+    selectedCases.value = [...new Map(items.map(item => [item.id, item])).values()]
+  } catch { /* 请求层提示；保留原选择 */
+  } finally { bulkSaving.value = false }
+}
+
+async function exportSelected() {
+  if (bulkSelectionUnavailable.value) return
+  bulkSaving.value = true
+  try {
+    const data = await apiExportCases(projectId.value, [...selectedCaseIds.value])
+    const url = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }))
+    const link = document.createElement('a')
+    link.href = url; link.download = 'test-cases.json'; link.click(); URL.revokeObjectURL(url)
+    ElMessage.success('已导出；文件含请求配置，请妥善保管凭证')
+  } catch { /* 请求层提示 */ }
+  finally { bulkSaving.value = false }
+}
+
+async function deleteSelected() {
+  if (bulkSelectionUnavailable.value) return
+  const ids = [...selectedCaseIds.value]
+  bulkSaving.value = true
+  try {
+    await ElMessageBox.confirm(`删除「${selectedProject.value.name}」所选 ${ids.length} 条用例？历史记录和报告保留，已提交批次不会撤销。` +
+      (ids.includes(currentCase.value?.id) && isDirty.value ? ' 当前用例未保存的修改将丢弃。' : ''), '批量删除用例', { type: 'warning' })
+    const result = await apiDeleteSelectedCases(projectId.value, ids)
+    if (ids.includes(currentCase.value?.id)) setEditor(null)
+    clearSelection()
+    ElMessage.success(`已删除 ${result.deleted} 条用例`)
+    await loadCases()
+  } catch { /* 取消或请求层提示，失败时保留选择 */ }
+  finally { bulkSaving.value = false }
+}
+
 function expandScenarios(kind) {
   if (caseBusy.value || !currentCase.value) return
   if (kind === 'copy') {
@@ -883,8 +947,12 @@ function expandScenarios(kind) {
   }
 }
 
-function openImport(kind) {
+async function openImport(kind) {
   if (!projectId.value || caseBusy.value) return
+  if (kind === 'file') {
+    if (await confirmDiscard()) caseFileVisible.value = true
+    return
+  }
   if (kind === 'curl') curlVisible.value = true
   else if (kind === 'openapi') openApiVisible.value = true
 }
@@ -1302,6 +1370,7 @@ onMounted(loadProjects)
 }
 .left-ops {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
 }
 .left-ops .el-button {
@@ -1315,12 +1384,14 @@ onMounted(loadProjects)
 }
 .selection-summary {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
   font-size: 12px;
   color: #606266;
 }
+.selection-summary > span { white-space: nowrap; }
 .selection-limit {
   color: #b66a10;
 }

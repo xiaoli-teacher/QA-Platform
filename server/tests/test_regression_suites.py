@@ -40,7 +40,7 @@ def test_ordered_suite_and_schedule_share_the_batch_pipeline(client, monkeypatch
         dispatched.append(batch_id)
         return SimpleNamespace(id=f"fake-{batch_id}")
 
-    def fake_execute(case, *, base_url, variables, relative_only=False):
+    def fake_execute(case, *, base_url, variables, relative_only=False, client=None):
         executed.append(case["id"])
         return {
             "status": "success", "status_code": 200, "duration_ms": 1,
@@ -148,7 +148,7 @@ def test_selected_run_keeps_explicit_order_scope_and_environment(client, monkeyp
         dispatched.append(batch_id)
         return SimpleNamespace(id=f"selected-{batch_id}")
 
-    def execute(case, *, base_url, variables, relative_only):
+    def execute(case, *, base_url, variables, relative_only, client=None):
         executed.append((case["id"], base_url, variables.get("site"), variables.get("article_id"), relative_only))
         extracted = {"article_id": "42"} if case["id"] == cases[2]["id"] else {}
         return {"status": "success", "status_code": 200, "duration_ms": 1, "request": {},
@@ -233,7 +233,7 @@ def test_worker_loss_preserves_completed_steps_and_reports_reason(client, monkey
     batch_id = client.post(f"{path}/cases/run-async", headers=headers).json()["data"]["id"]
     calls = []
 
-    def fake_execute(case, *, base_url, variables, relative_only=False):
+    def fake_execute(case, *, base_url, variables, relative_only=False, client=None):
         calls.append(case["id"])
         if len(calls) == 2:
             raise SystemExit("simulate a worker terminating without marking the run")
@@ -271,7 +271,7 @@ def test_replay_keeps_original_target_scope_and_order(client, monkeypatch):
         dispatched.append(batch_id)
         return SimpleNamespace(id=f"task-{batch_id}")
 
-    def execute(case, *, base_url, variables, relative_only=False):
+    def execute(case, *, base_url, variables, relative_only=False, client=None):
         calls.append((case["id"], case["url"], base_url, variables.get("chain_token")))
         failed = case["url"] == "/posts/1"
         return {"status": "failed" if failed else "success", "status_code": 500 if failed else 200,

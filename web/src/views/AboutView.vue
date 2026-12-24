@@ -71,7 +71,7 @@ const groups = [
   { name: '测试资产', modules: [
     { name: '项目管理', path: '/projects', description: '按项目组织测试资产，维护默认请求 Base URL。' },
     { name: '环境变量', path: '/env', description: '维护项目与命名环境变量，管理员还可维护全局变量。' },
-    { name: '接口用例', path: '/cases', description: '分页管理请求，导入接口，配置断言、契约和响应提取，复用数据集生成场景草稿。' },
+    { name: '接口用例', path: '/cases', description: '分页与跨页批量管理，导入用例文件或接口文档，导出修改后更新；配置断言、契约和响应提取。' },
   ] },
   { name: '回归与反馈', modules: [
     { name: '工作台', path: '/dashboard', description: '查看执行趋势、质量指标与待关注批次；管理员可检查部署与 Worker 状态。' },
